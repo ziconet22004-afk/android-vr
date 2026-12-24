@@ -82,8 +82,8 @@ jobs:
                   applicationId = "com.vrclient"
                   minSdk = 24
                   targetSdk = 34
-                  versionCode = 5
-                  versionName = "1.4"
+                  versionCode = 6
+                  versionName = "1.5"
               }
 
               buildTypes {
@@ -211,7 +211,7 @@ jobs:
                   }
 
                   val title = TextView(this).apply {
-                      text = "VR Client (2.4 GHz)"
+                      text = "VR Client (2.4 GHz) v1.5"
                       setTextColor(Color.WHITE)
                       textSize = 24f
                       gravity = Gravity.CENTER
@@ -264,7 +264,9 @@ jobs:
                       setBackgroundColor(Color.BLACK)
                   }
 
-                  val sv = SurfaceView(this)
+                  val sv = SurfaceView(this).apply {
+                      setZOrderOnTop(false)
+                  }
                   surfaceView = sv
                   frameRoot.addView(
                       sv,
@@ -274,7 +276,10 @@ jobs:
                       )
                   )
 
-                  val panel = buildSlidersPanel()
+                  val panel = buildSlidersPanel().apply {
+                      elevation = 20f
+                      translationZ = 20f
+                  }
                   frameRoot.addView(
                       panel,
                       FrameLayout.LayoutParams(
@@ -286,12 +291,18 @@ jobs:
 
                   val btnToggle = Button(this).apply {
                       text = "Настройки"
-                      setBackgroundColor(Color.parseColor("#99222222"))
+                      setBackgroundColor(Color.parseColor("#CC222222"))
                       setTextColor(Color.WHITE)
+                      elevation = 24f
+                      translationZ = 24f
                       setOnClickListener {
                           val isVisible = panel.visibility == View.VISIBLE
                           panel.visibility = if (isVisible) View.GONE else View.VISIBLE
                           text = if (isVisible) "Настройки" else "Скрыть"
+                          if (panel.visibility == View.VISIBLE) {
+                              panel.bringToFront()
+                              bringToFront()
+                          }
                       }
                   }
                   frameRoot.addView(
@@ -306,6 +317,7 @@ jobs:
                   )
 
                   setContentView(frameRoot)
+                  btnToggle.bringToFront()
                   hideSystemBars()
 
                   Thread {
@@ -343,9 +355,10 @@ jobs:
               private fun buildSlidersPanel(): LinearLayout {
                   val panel = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
-                      setBackgroundColor(Color.parseColor("#CC141414"))
+                      setBackgroundColor(Color.parseColor("#E6141414"))
                       setPadding(32, 20, 32, 20)
                       visibility = View.GONE
+                      isClickable = true
                   }
 
                   val ipdLabel = TextView(this).apply {
@@ -461,7 +474,7 @@ jobs:
 
                       val top = (h - drawH) / 2
                       val leftPad = (halfW - drawW) / 2
-                      val maxShift = maxOf(0, leftPad)
+                      val maxShift = maxOf(1, halfW / 2)
 
                       val leftShift = (ipdPx - depthPx).coerceIn(-maxShift, maxShift)
                       val rightShift = (ipdPx + depthPx).coerceIn(-maxShift, maxShift)

@@ -1,4 +1,4 @@
-name: Build Clean Android VR APK
+name: Build Clean Android VR APK (No Gyro)
 
 on:
   workflow_dispatch:
@@ -37,374 +37,8 @@ jobs:
           mkdir -p android_vr/app/src/main/java/com/vrclient
           mkdir -p android_vr/gradle/wrapper
 
-         package com.vrclient
-
-import android.app.Activity
-import android.content.Context
-import android.content.pm.ActivityInfo
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.Rect
-import android.os.Bundle
-import android.view.Gravity
-import android.view.SurfaceHolder
-import android.view.SurfaceView
-import android.view.View
-import android.view.WindowManager
-import android.widget.Button
-import android.widget.EditText
-import android.widget.FrameLayout
-import android.widget.LinearLayout
-import android.widget.SeekBar
-import android.widget.TextView
-import java.io.DataInputStream
-import java.net.Socket
-
-class MainActivity : Activity() {
-
-    private companion object {
-        const val PREFS_NAME = "vr_client_prefs"
-        const val KEY_IPD = "ipd_px"
-        const val KEY_DEPTH = "depth_px"
-        const val KEY_IP = "last_ip"
-        const val IPD_MIN = -250
-        const val IPD_MAX = 250
-        const val DEPTH_MIN = -120
-        const val DEPTH_MAX = 120
-    }
-
-    @Volatile private var running = false
-    @Volatile private var ipdPx = 0
-    @Volatile private var depthPx = 0
-
-    private var serverIp = ""
-    private var surfaceView: SurfaceView? = null
-    private var panelContainer: LinearLayout? = null
-    private var toggleBtn: Button? = null
-
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-
-        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        ipdPx = prefs.getInt(KEY_IPD, 0).coerceIn(IPD_MIN, IPD_MAX)
-        depthPx = prefs.getInt(KEY_DEPTH, 0).coerceIn(DEPTH_MIN, DEPTH_MAX)
-        serverIp = prefs.getString(KEY_IP, "") ?: ""
-
-        showConnectScreen(null)
-    }
-
-    private fun savePrefs() {
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putInt(KEY_IPD, ipdPx)
-            .putInt(KEY_DEPTH, depthPx)
-            .putString(KEY_IP, serverIp)
-            .apply()
-    }
-
-    private fun showConnectScreen(errorText: String?) {
-        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setBackgroundColor(Color.parseColor("#181818"))
-            setPadding(48, 48, 48, 48)
-        }
-
-        val title = TextView(this).apply {
-            text = "VR Client (2.4 GHz)"
-            setTextColor(Color.WHITE)
-            textSize = 24f
-            gravity = Gravity.CENTER
-        }
-
-        val ipInput = EditText(this).apply {
-            hint = "IP ПК (например 192.168.1.105)"
-            setText(serverIp)
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.GRAY)
-            textSize = 18f
-        }
-
-        val btn = Button(this).apply {
-            text = "ПОДКЛЮЧИТЬСЯ (VR)"
-            setBackgroundColor(Color.parseColor("#FF6600"))
-            setTextColor(Color.WHITE)
-        }
-
-        val status = TextView(this).apply {
-            text = errorText ?: "IPD: $ipdPx px | Глубина: $depthPx px"
-            setTextColor(if (errorText != null) Color.parseColor("#FF6B6B") else Color.LTGRAY)
-            textSize = 14f
-            setPadding(0, 24, 0, 0)
-        }
-
-        btn.setOnClickListener {
-            val ip = ipInput.text.toString().trim()
-            if (ip.isEmpty()) {
-                status.text = "Введите IP адрес ПК"
-                return@setOnClickListener
-            }
-            serverIp = ip
-            savePrefs()
-            startVrSession()
-        }
-
-        root.addView(title)
-        root.addView(ipInput)
-        root.addView(btn)
-        root.addView(status)
-        setContentView(root)
-    }
-
-    private fun startVrSession() {
-        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-        running = true
-
-        val frameRoot = FrameLayout(this).apply {
-            setBackgroundColor(Color.BLACK)
-        }
-
-        val sv = SurfaceView(this)
-        surfaceView = sv
-        frameRoot.addView(
-            sv,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-            )
-        )
-
-        val panel = buildSlidersPanel()
-        panelContainer = panel
-        frameRoot.addView(
-            panel,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP
-            )
-        )
-
-        val btnToggle = Button(this).apply {
-            text = "Настройки"
-            setBackgroundColor(Color.parseColor("#99222222"))
-            setTextColor(Color.WHITE)
-            setOnClickListener {
-                val isVisible = panel.visibility == View.VISIBLE
-                panel.visibility = if (isVisible) View.GONE else View.VISIBLE
-                text = if (isVisible) "Настройки" else "Скрыть"
-            }
-        }
-        toggleBtn = btnToggle
-        frameRoot.addView(
-            btnToggle,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM or Gravity.END
-            ).apply {
-                setMargins(24, 24, 24, 24)
-            }
-        )
-
-        setContentView(frameRoot)
-        hideSystemBars()
-
-        Thread {
-            while (running) {
-                var socket: Socket? = null
-                try {
-                    socket = Socket(serverIp, 5000)
-                    socket.tcpNoDelay = true
-                    socket.soTimeout = 5000
-                    val input = DataInputStream(socket.getInputStream())
-
-                    while (running) {
-                        val length = input.readInt()
-                        if (length <= 0 || length > 2_000_000) continue
-                        val payload = ByteArray(length)
-                        input.readFully(payload)
-
-                        val bmp = BitmapFactory.decodeByteArray(payload, 0, length)
-                        if (bmp != null) {
-                            drawSideBySide(bmp)
-                            bmp.recycle()
-                        }
-                    }
-                } catch (e: Exception) {
-                    if (!running) break
-                    drawStatus("Нет потока с ПК (${e.javaClass.simpleName}). Повтор...")
-                    try { Thread.sleep(1000) } catch (_: InterruptedException) { break }
-                } finally {
-                    try { socket?.close() } catch (_: Exception) {}
-                }
-            }
-        }.start()
-    }
-
-    private fun buildSlidersPanel(): LinearLayout {
-        val panel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#CC141414"))
-            setPadding(32, 20, 32, 20)
-            visibility = View.GONE
-        }
-
-        val ipdLabel = TextView(this).apply {
-            text = "Межзрачковое расстояние (IPD): $ipdPx px"
-            setTextColor(Color.WHITE)
-            textSize = 14f
-        }
-        val ipdSeek = SeekBar(this).apply {
-            max = IPD_MAX - IPD_MIN
-            progress = ipdPx - IPD_MIN
-        }
-
-        val depthLabel = TextView(this).apply {
-            text = "Глубина (Parallax): $depthPx px"
-            setTextColor(Color.WHITE)
-            textSize = 14f
-            setPadding(0, 12, 0, 0)
-        }
-        val depthSeek = SeekBar(this).apply {
-            max = DEPTH_MAX - DEPTH_MIN
-            progress = depthPx - DEPTH_MIN
-        }
-
-        val resetBtn = Button(this).apply {
-            text = "Сброс (0 / 0)"
-            setBackgroundColor(Color.parseColor("#FF6600"))
-            setTextColor(Color.WHITE)
-            setOnClickListener {
-                ipdPx = 0
-                depthPx = 0
-                ipdSeek.progress = -IPD_MIN
-                depthSeek.progress = -DEPTH_MIN
-                ipdLabel.text = "Межзрачковое расстояние (IPD): 0 px"
-                depthLabel.text = "Глубина (Parallax): 0 px"
-                savePrefs()
-            }
-        }
-
-        ipdSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                ipdPx = IPD_MIN + progress
-                ipdLabel.text = "Межзрачковое расстояние (IPD): $ipdPx px"
-                savePrefs()
-            }
-            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
-        })
-
-        depthSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                depthPx = DEPTH_MIN + progress
-                depthLabel.text = "Глубина (Parallax): $depthPx px"
-                savePrefs()
-            }
-            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
-        })
-
-        panel.addView(ipdLabel)
-        panel.addView(ipdSeek)
-        panel.addView(depthLabel)
-        panel.addView(depthSeek)
-        panel.addView(resetBtn)
-        return panel
-    }
-
-    private fun hideSystemBars() {
-        window.decorView.systemUiVisibility =
-            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
-                View.SYSTEM_UI_FLAG_FULLSCREEN or
-                View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
-                View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
-                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
-                View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-    }
-
-    private fun drawStatus(msg: String) {
-        val holder: SurfaceHolder = surfaceView?.holder ?: return
-        if (!holder.surface.isValid) return
-        val canvas: Canvas = holder.lockCanvas() ?: return
-        try {
-            canvas.drawColor(Color.BLACK)
-            val paint = Paint().apply {
-                color = Color.WHITE
-                textSize = 36f
-                isAntiAlias = true
-            }
-            canvas.drawText(msg, 40f, canvas.height / 2f, paint)
-        } finally {
-            holder.unlockCanvasAndPost(canvas)
-        }
-    }
-
-    private fun drawSideBySide(bmp: Bitmap) {
-        val holder: SurfaceHolder = surfaceView?.holder ?: return
-        if (!holder.surface.isValid) return
-        val canvas: Canvas = holder.lockCanvas() ?: return
-        try {
-            canvas.drawColor(Color.BLACK)
-            val halfW = canvas.width / 2
-            val h = canvas.height
-            val aspect = bmp.width.toFloat() / bmp.height.toFloat()
-
-            val drawW: Int
-            val drawH: Int
-            if (halfW.toFloat() / h > aspect) {
-                drawH = h
-                drawW = (h * aspect).toInt()
-            } else {
-                drawW = halfW
-                drawH = (halfW / aspect).toInt()
-            }
-
-            val top = (h - drawH) / 2
-            val leftPad = (halfW - drawW) / 2
-            val maxShift = maxOf(0, leftPad)
-
-            // IPD сдвигает оба глаза синхронно к центру/краям; Depth разводит их в разные стороны
-            val leftShift = (ipdPx - depthPx).coerceIn(-maxShift, maxShift)
-            val rightShift = (ipdPx + depthPx).coerceIn(-maxShift, maxShift)
-
-            val leftRect = Rect(
-                leftPad - leftShift,
-                top,
-                leftPad + drawW - leftShift,
-                top + drawH
-            )
-            val rightRect = Rect(
-                halfW + leftPad + rightShift,
-                top,
-                halfW + leftPad + drawW + rightShift,
-                top + drawH
-            )
-
-            canvas.drawBitmap(bmp, null, leftRect, null)
-            canvas.drawBitmap(bmp, null, rightRect, null)
-        } finally {
-            holder.unlockCanvasAndPost(canvas)
-        }
-    }
-
-    override fun onStop() {
-        super.onStop()
-        running = false
-    }
-
-    override fun onDestroy() {
-        super.onDestroy()
-        running = false
-    }
-} {
+          cat <<'EOF' > android_vr/settings.gradle.kts
+          pluginManagement {
               repositories {
                   google()
                   mavenCentral()
@@ -448,8 +82,8 @@ class MainActivity : Activity() {
                   applicationId = "com.vrclient"
                   minSdk = 24
                   targetSdk = 34
-                  versionCode = 3
-                  versionName = "1.2"
+                  versionCode = 5
+                  versionName = "1.4"
               }
 
               buildTypes {
@@ -510,13 +144,7 @@ class MainActivity : Activity() {
           import android.graphics.Color
           import android.graphics.Paint
           import android.graphics.Rect
-          import android.hardware.Sensor
-          import android.hardware.SensorEvent
-          import android.hardware.SensorEventListener
-          import android.hardware.SensorManager
           import android.os.Bundle
-          import android.os.Handler
-          import android.os.Looper
           import android.view.Gravity
           import android.view.SurfaceHolder
           import android.view.SurfaceView
@@ -524,38 +152,52 @@ class MainActivity : Activity() {
           import android.view.WindowManager
           import android.widget.Button
           import android.widget.EditText
+          import android.widget.FrameLayout
           import android.widget.LinearLayout
+          import android.widget.SeekBar
           import android.widget.TextView
           import java.io.DataInputStream
-          import java.net.DatagramPacket
-          import java.net.DatagramSocket
-          import java.net.InetAddress
           import java.net.Socket
-          import java.util.concurrent.Executors
 
-          class MainActivity : Activity(), SensorEventListener {
+          class MainActivity : Activity() {
 
-              private val uiHandler = Handler(Looper.getMainLooper())
-              private val ioPool = Executors.newSingleThreadExecutor()
+              private companion object {
+                  const val PREFS_NAME = "vr_client_prefs"
+                  const val KEY_IPD = "ipd_px"
+                  const val KEY_DEPTH = "depth_px"
+                  const val KEY_IP = "last_ip"
+                  const val IPD_MIN = -250
+                  const val IPD_MAX = 250
+                  const val DEPTH_MIN = -120
+                  const val DEPTH_MAX = 120
+              }
 
-              private var running = false
+              @Volatile private var running = false
+              @Volatile private var ipdPx = 0
+              @Volatile private var depthPx = 0
+
               private var serverIp = ""
               private var surfaceView: SurfaceView? = null
-              private var sensorManager: SensorManager? = null
-              private var gyroSensor: Sensor? = null
-
-              @Volatile private var udpSocket: DatagramSocket? = null
-              @Volatile private var serverAddr: InetAddress? = null
-              @Volatile private var lastGyroSendMs = 0L
 
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
                   window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
-                  sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
-                  gyroSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+                  val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                  ipdPx = prefs.getInt(KEY_IPD, 0).coerceIn(IPD_MIN, IPD_MAX)
+                  depthPx = prefs.getInt(KEY_DEPTH, 0).coerceIn(DEPTH_MIN, DEPTH_MAX)
+                  serverIp = prefs.getString(KEY_IP, "") ?: ""
 
                   showConnectScreen(null)
+              }
+
+              private fun savePrefs() {
+                  getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                      .edit()
+                      .putInt(KEY_IPD, ipdPx)
+                      .putInt(KEY_DEPTH, depthPx)
+                      .putString(KEY_IP, serverIp)
+                      .apply()
               }
 
               private fun showConnectScreen(errorText: String?) {
@@ -590,7 +232,7 @@ class MainActivity : Activity() {
                   }
 
                   val status = TextView(this).apply {
-                      text = errorText ?: if (gyroSensor == null) "Внимание: гироскоп не найден" else "Готово к подключению"
+                      text = errorText ?: "IPD: $ipdPx px | Глубина: $depthPx px"
                       setTextColor(if (errorText != null) Color.parseColor("#FF6B6B") else Color.LTGRAY)
                       textSize = 14f
                       setPadding(0, 24, 0, 0)
@@ -603,6 +245,7 @@ class MainActivity : Activity() {
                           return@setOnClickListener
                       }
                       serverIp = ip
+                      savePrefs()
                       startVrSession()
                   }
 
@@ -617,21 +260,53 @@ class MainActivity : Activity() {
                   requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
                   running = true
 
-                  val sv = SurfaceView(this)
-                  surfaceView = sv
-                  setContentView(sv)
-                  hideSystemBars()
-
-                  gyroSensor?.let {
-                      sensorManager?.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
+                  val frameRoot = FrameLayout(this).apply {
+                      setBackgroundColor(Color.BLACK)
                   }
 
-                  Thread {
-                      try {
-                          serverAddr = InetAddress.getByName(serverIp)
-                          udpSocket = DatagramSocket()
-                      } catch (_: Exception) {}
-                  }.start()
+                  val sv = SurfaceView(this)
+                  surfaceView = sv
+                  frameRoot.addView(
+                      sv,
+                      FrameLayout.LayoutParams(
+                          FrameLayout.LayoutParams.MATCH_PARENT,
+                          FrameLayout.LayoutParams.MATCH_PARENT
+                      )
+                  )
+
+                  val panel = buildSlidersPanel()
+                  frameRoot.addView(
+                      panel,
+                      FrameLayout.LayoutParams(
+                          FrameLayout.LayoutParams.MATCH_PARENT,
+                          FrameLayout.LayoutParams.WRAP_CONTENT,
+                          Gravity.TOP
+                      )
+                  )
+
+                  val btnToggle = Button(this).apply {
+                      text = "Настройки"
+                      setBackgroundColor(Color.parseColor("#99222222"))
+                      setTextColor(Color.WHITE)
+                      setOnClickListener {
+                          val isVisible = panel.visibility == View.VISIBLE
+                          panel.visibility = if (isVisible) View.GONE else View.VISIBLE
+                          text = if (isVisible) "Настройки" else "Скрыть"
+                      }
+                  }
+                  frameRoot.addView(
+                      btnToggle,
+                      FrameLayout.LayoutParams(
+                          FrameLayout.LayoutParams.WRAP_CONTENT,
+                          FrameLayout.LayoutParams.WRAP_CONTENT,
+                          Gravity.BOTTOM or Gravity.END
+                      ).apply {
+                          setMargins(24, 24, 24, 24)
+                      }
+                  )
+
+                  setContentView(frameRoot)
+                  hideSystemBars()
 
                   Thread {
                       while (running) {
@@ -663,6 +338,78 @@ class MainActivity : Activity() {
                           }
                       }
                   }.start()
+              }
+
+              private fun buildSlidersPanel(): LinearLayout {
+                  val panel = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setBackgroundColor(Color.parseColor("#CC141414"))
+                      setPadding(32, 20, 32, 20)
+                      visibility = View.GONE
+                  }
+
+                  val ipdLabel = TextView(this).apply {
+                      text = "Межзрачковое расстояние (IPD): $ipdPx px"
+                      setTextColor(Color.WHITE)
+                      textSize = 14f
+                  }
+                  val ipdSeek = SeekBar(this).apply {
+                      max = IPD_MAX - IPD_MIN
+                      progress = ipdPx - IPD_MIN
+                  }
+
+                  val depthLabel = TextView(this).apply {
+                      text = "Глубина (Parallax): $depthPx px"
+                      setTextColor(Color.WHITE)
+                      textSize = 14f
+                      setPadding(0, 12, 0, 0)
+                  }
+                  val depthSeek = SeekBar(this).apply {
+                      max = DEPTH_MAX - DEPTH_MIN
+                      progress = depthPx - DEPTH_MIN
+                  }
+
+                  val resetBtn = Button(this).apply {
+                      text = "Сброс (0 / 0)"
+                      setBackgroundColor(Color.parseColor("#FF6600"))
+                      setTextColor(Color.WHITE)
+                      setOnClickListener {
+                          ipdPx = 0
+                          depthPx = 0
+                          ipdSeek.progress = -IPD_MIN
+                          depthSeek.progress = -DEPTH_MIN
+                          ipdLabel.text = "Межзрачковое расстояние (IPD): 0 px"
+                          depthLabel.text = "Глубина (Parallax): 0 px"
+                          savePrefs()
+                      }
+                  }
+
+                  ipdSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                      override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                          ipdPx = IPD_MIN + progress
+                          ipdLabel.text = "Межзрачковое расстояние (IPD): $ipdPx px"
+                          savePrefs()
+                      }
+                      override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                      override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+                  })
+
+                  depthSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                      override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                          depthPx = DEPTH_MIN + progress
+                          depthLabel.text = "Глубина (Parallax): $depthPx px"
+                          savePrefs()
+                      }
+                      override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                      override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+                  })
+
+                  panel.addView(ipdLabel)
+                  panel.addView(ipdSeek)
+                  panel.addView(depthLabel)
+                  panel.addView(depthSeek)
+                  panel.addView(resetBtn)
+                  return panel
               }
 
               private fun hideSystemBars() {
@@ -714,9 +461,23 @@ class MainActivity : Activity() {
 
                       val top = (h - drawH) / 2
                       val leftPad = (halfW - drawW) / 2
+                      val maxShift = maxOf(0, leftPad)
 
-                      val leftRect = Rect(leftPad, top, leftPad + drawW, top + drawH)
-                      val rightRect = Rect(halfW + leftPad, top, halfW + leftPad + drawW, top + drawH)
+                      val leftShift = (ipdPx - depthPx).coerceIn(-maxShift, maxShift)
+                      val rightShift = (ipdPx + depthPx).coerceIn(-maxShift, maxShift)
+
+                      val leftRect = Rect(
+                          leftPad - leftShift,
+                          top,
+                          leftPad + drawW - leftShift,
+                          top + drawH
+                      )
+                      val rightRect = Rect(
+                          halfW + leftPad + rightShift,
+                          top,
+                          halfW + leftPad + drawW + rightShift,
+                          top + drawH
+                      )
 
                       canvas.drawBitmap(bmp, null, leftRect, null)
                       canvas.drawBitmap(bmp, null, rightRect, null)
@@ -725,44 +486,14 @@ class MainActivity : Activity() {
                   }
               }
 
-              override fun onSensorChanged(event: SensorEvent?) {
-                  if (!running || event == null) return
-                  val now = System.currentTimeMillis()
-                  if (now - lastGyroSendMs < 20) return
-                  lastGyroSendMs = now
-
-                  val addr = serverAddr ?: return
-                  val sock = udpSocket ?: return
-                  val dYaw = event.values[2] * 2.5f
-                  val dPitch = event.values[0] * 2.5f
-                  val bytes = "$dYaw,$dPitch".toByteArray()
-
-                  ioPool.execute {
-                      try {
-                          val packet = DatagramPacket(bytes, bytes.size, addr, 5001)
-                          sock.send(packet)
-                      } catch (_: Exception) {}
-                  }
-              }
-
-              override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
-
               override fun onStop() {
                   super.onStop()
-                  stopSession()
+                  running = false
               }
 
               override fun onDestroy() {
                   super.onDestroy()
-                  stopSession()
-                  ioPool.shutdownNow()
-              }
-
-              private fun stopSession() {
                   running = false
-                  sensorManager?.unregisterListener(this)
-                  try { udpSocket?.close() } catch (_: Exception) {}
-                  udpSocket = null
               }
           }
           EOF

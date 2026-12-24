@@ -1,0 +1,403 @@
+name: Build Clean Android VR APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Scaffold Android project
+        run: |
+          rm -rf android_vr
+          mkdir -p android_vr/app/src/main/java/com/vrclient
+
+          cat <<'EOF' > android_vr/settings.gradle.kts
+          rootProject.name = "VRClient"
+          include(":app")
+          EOF
+
+          cat <<'EOF' > android_vr/build.gradle.kts
+          plugins {
+              id("com.android.application") version "8.2.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.22" apply false
+          }
+          EOF
+
+          cat <<'EOF' > android_vr/gradle.properties
+          org.gradle.jvmargs=-Xmx2048m
+          android.useAndroidX=true
+          EOF
+
+          cat <<'EOF' > android_vr/app/build.gradle.kts
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.vrclient"
+              compileSdk = 34
+
+              defaultConfig {
+                  applicationId = "com.vrclient"
+                  minSdk = 24
+                  targetSdk = 34
+                  versionCode = 3
+                  versionName = "1.2"
+              }
+
+              buildTypes {
+                  release {
+                      isMinifyEnabled = false
+                  }
+                  debug {
+                      isMinifyEnabled = false
+                  }
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+
+          dependencies {
+              implementation("org.jetbrains.kotlin:kotlin-stdlib:1.9.22")
+          }
+          EOF
+
+          cat <<'EOF' > android_vr/app/src/main/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+              <application
+                  android:label="VR Client"
+                  android:usesCleartextTraffic="true"
+                  android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:configChanges="orientation|screenSize|keyboardHidden">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat <<'EOF' > android_vr/app/src/main/java/com/vrclient/MainActivity.kt
+          package com.vrclient
+
+          import android.app.Activity
+          import android.content.Context
+          import android.content.pm.ActivityInfo
+          import android.graphics.Bitmap
+          import android.graphics.BitmapFactory
+          import android.graphics.Canvas
+          import android.graphics.Color
+          import android.graphics.Paint
+          import android.graphics.Rect
+          import android.hardware.Sensor
+          import android.hardware.SensorEvent
+          import android.hardware.SensorEventListener
+          import android.hardware.SensorManager
+          import android.os.Bundle
+          import android.os.Handler
+          import android.os.Looper
+          import android.view.Gravity
+          import android.view.SurfaceHolder
+          import android.view.SurfaceView
+          import android.view.View
+          import android.view.WindowManager
+          import android.widget.Button
+          import android.widget.EditText
+          import android.widget.LinearLayout
+          import android.widget.TextView
+          import java.io.DataInputStream
+          import java.net.DatagramPacket
+          import java.net.DatagramSocket
+          import java.net.InetAddress
+          import java.net.Socket
+          import java.util.concurrent.Executors
+
+          class MainActivity : Activity(), SensorEventListener {
+
+              private val uiHandler = Handler(Looper.getMainLooper())
+              private val ioPool = Executors.newSingleThreadExecutor()
+
+              private var running = false
+              private var serverIp = ""
+              private var surfaceView: SurfaceView? = null
+              private var sensorManager: SensorManager? = null
+              private var gyroSensor: Sensor? = null
+
+              @Volatile private var udpSocket: DatagramSocket? = null
+              @Volatile private var serverAddr: InetAddress? = null
+              @Volatile private var lastGyroSendMs = 0L
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
+                  sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+                  gyroSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+
+                  showConnectScreen(null)
+              }
+
+              private fun showConnectScreen(errorText: String?) {
+                  requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+
+                  val root = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      gravity = Gravity.CENTER
+                      setBackgroundColor(Color.parseColor("#181818"))
+                      setPadding(48, 48, 48, 48)
+                  }
+
+                  val title = TextView(this).apply {
+                      text = "VR Client (2.4 GHz)"
+                      setTextColor(Color.WHITE)
+                      textSize = 24f
+                      gravity = Gravity.CENTER
+                  }
+
+                  val ipInput = EditText(this).apply {
+                      hint = "IP ПК (например 192.168.1.105)"
+                      setText(serverIp)
+                      setTextColor(Color.WHITE)
+                      setHintTextColor(Color.GRAY)
+                      textSize = 18f
+                  }
+
+                  val btn = Button(this).apply {
+                      text = "ПОДКЛЮЧИТЬСЯ (VR)"
+                      setBackgroundColor(Color.parseColor("#FF6600"))
+                      setTextColor(Color.WHITE)
+                  }
+
+                  val status = TextView(this).apply {
+                      text = errorText ?: if (gyroSensor == null) "Внимание: гироскоп не найден" else "Готово к подключению"
+                      setTextColor(if (errorText != null) Color.parseColor("#FF6B6B") else Color.LTGRAY)
+                      textSize = 14f
+                      setPadding(0, 24, 0, 0)
+                  }
+
+                  btn.setOnClickListener {
+                      val ip = ipInput.text.toString().trim()
+                      if (ip.isEmpty()) {
+                          status.text = "Введите IP адрес ПК"
+                          return@setOnClickListener
+                      }
+                      serverIp = ip
+                      startVrSession()
+                  }
+
+                  root.addView(title)
+                  root.addView(ipInput)
+                  root.addView(btn)
+                  root.addView(status)
+                  setContentView(root)
+              }
+
+              private fun startVrSession() {
+                  requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                  running = true
+
+                  val sv = SurfaceView(this)
+                  surfaceView = sv
+                  setContentView(sv)
+                  hideSystemBars()
+
+                  gyroSensor?.let {
+                      sensorManager?.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
+                  }
+
+                  Thread {
+                      try {
+                          serverAddr = InetAddress.getByName(serverIp)
+                          udpSocket = DatagramSocket()
+                      } catch (_: Exception) {}
+                  }.start()
+
+                  Thread {
+                      while (running) {
+                          var socket: Socket? = null
+                          try {
+                              socket = Socket(serverIp, 5000)
+                              socket.tcpNoDelay = true
+                              socket.soTimeout = 5000
+                              val input = DataInputStream(socket.getInputStream())
+
+                              while (running) {
+                                  val length = input.readInt()
+                                  if (length <= 0 || length > 2_000_000) continue
+                                  val payload = ByteArray(length)
+                                  input.readFully(payload)
+
+                                  val bmp = BitmapFactory.decodeByteArray(payload, 0, length)
+                                  if (bmp != null) {
+                                      drawSideBySide(bmp)
+                                      bmp.recycle()
+                                  }
+                              }
+                          } catch (e: Exception) {
+                              if (!running) break
+                              drawStatus("Нет потока с ПК (${e.javaClass.simpleName}). Повтор...")
+                              try { Thread.sleep(1000) } catch (_: InterruptedException) { break }
+                          } finally {
+                              try { socket?.close() } catch (_: Exception) {}
+                          }
+                      }
+                  }.start()
+              }
+
+              private fun hideSystemBars() {
+                  window.decorView.systemUiVisibility =
+                      View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                          View.SYSTEM_UI_FLAG_FULLSCREEN or
+                          View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                          View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                          View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
+                          View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+              }
+
+              private fun drawStatus(msg: String) {
+                  val holder: SurfaceHolder = surfaceView?.holder ?: return
+                  if (!holder.surface.isValid) return
+                  val canvas: Canvas = holder.lockCanvas() ?: return
+                  try {
+                      canvas.drawColor(Color.BLACK)
+                      val paint = Paint().apply {
+                          color = Color.WHITE
+                          textSize = 36f
+                          isAntiAlias = true
+                      }
+                      canvas.drawText(msg, 40f, canvas.height / 2f, paint)
+                  } finally {
+                      holder.unlockCanvasAndPost(canvas)
+                  }
+              }
+
+              private fun drawSideBySide(bmp: Bitmap) {
+                  val holder: SurfaceHolder = surfaceView?.holder ?: return
+                  if (!holder.surface.isValid) return
+                  val canvas: Canvas = holder.lockCanvas() ?: return
+                  try {
+                      canvas.drawColor(Color.BLACK)
+                      val halfW = canvas.width / 2
+                      val h = canvas.height
+                      val aspect = bmp.width.toFloat() / bmp.height.toFloat()
+
+                      val drawW: Int
+                      val drawH: Int
+                      if (halfW.toFloat() / h > aspect) {
+                          drawH = h
+                          drawW = (h * aspect).toInt()
+                      } else {
+                          drawW = halfW
+                          drawH = (halfW / aspect).toInt()
+                      }
+
+                      val top = (h - drawH) / 2
+                      val leftPad = (halfW - drawW) / 2
+
+                      val leftRect = Rect(leftPad, top, leftPad + drawW, top + drawH)
+                      val rightRect = Rect(halfW + leftPad, top, halfW + leftPad + drawW, top + drawH)
+
+                      canvas.drawBitmap(bmp, null, leftRect, null)
+                      canvas.drawBitmap(bmp, null, rightRect, null)
+                  } finally {
+                      holder.unlockCanvasAndPost(canvas)
+                  }
+              }
+
+              override fun onSensorChanged(event: SensorEvent?) {
+                  if (!running || event == null) return
+                  val now = System.currentTimeMillis()
+                  if (now - lastGyroSendMs < 20) return
+                  lastGyroSendMs = now
+
+                  val addr = serverAddr ?: return
+                  val sock = udpSocket ?: return
+                  val dYaw = event.values[2] * 2.5f
+                  val dPitch = event.values[0] * 2.5f
+                  val bytes = "$dYaw,$dPitch".toByteArray()
+
+                  ioPool.execute {
+                      try {
+                          val packet = DatagramPacket(bytes, bytes.size, addr, 5001)
+                          sock.send(packet)
+                      } catch (_: Exception) {}
+                  }
+              }
+
+              override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+
+              override fun onStop() {
+                  super.onStop()
+                  stopSession()
+              }
+
+              override fun onDestroy() {
+                  super.onDestroy()
+                  stopSession()
+                  ioPool.shutdownNow()
+              }
+
+              private fun stopSession() {
+                  running = false
+                  sensorManager?.unregisterListener(this)
+                  try { udpSocket?.close() } catch (_: Exception) {}
+                  udpSocket = null
+              }
+          }
+          EOF
+          cat <<'EOF' > android_vr/gradle/wrapper/gradle-wrapper.properties
+          distributionBase=GRADLE_USER_HOME
+          distributionPath=wrapper/dists
+          distributionUrl=https\://services.gradle.org/distributions/gradle-8.4-bin.zip
+          zipStoreBase=GRADLE_USER_HOME
+          zipStorePath=wrapper/dists
+          EOF
+          mkdir -p android_vr/gradle/wrapper
+          mv android_vr/gradle/wrapper/gradle-wrapper.properties android_vr/gradle/wrapper/gradle-wrapper.properties 2>/dev/null || true
+
+      - name: Generate Gradle Wrapper
+        uses: gradle/actions/wrapper-validation@v3
+        continue-on-error: true
+
+      - name: Install Gradle CLI and build debug APK
+        run: |
+          cd android_vr
+          gradle wrapper --gradle-version 8.4 --distribution-type bin
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VRClient-Clean-APK
+          path: android_vr/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error

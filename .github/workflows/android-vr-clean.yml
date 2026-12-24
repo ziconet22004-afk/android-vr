@@ -35,6 +35,7 @@ jobs:
         run: |
           rm -rf android_vr
           mkdir -p android_vr/app/src/main/java/com/vrclient
+          mkdir -p android_vr/gradle/wrapper
 
           cat <<'EOF' > android_vr/settings.gradle.kts
           rootProject.name = "VRClient"
@@ -385,6 +386,7 @@ jobs:
               }
           }
           EOF
+
           cat <<'EOF' > android_vr/gradle/wrapper/gradle-wrapper.properties
           distributionBase=GRADLE_USER_HOME
           distributionPath=wrapper/dists
@@ -392,8 +394,6 @@ jobs:
           zipStoreBase=GRADLE_USER_HOME
           zipStorePath=wrapper/dists
           EOF
-          mkdir -p android_vr/gradle/wrapper
-          mv android_vr/gradle/wrapper/gradle-wrapper.properties android_vr/gradle/wrapper/gradle-wrapper.properties 2>/dev/null || true
 
       - name: Generate Gradle Wrapper
         uses: gradle/actions/wrapper-validation@v3

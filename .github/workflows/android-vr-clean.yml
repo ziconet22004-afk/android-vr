@@ -38,6 +38,20 @@ jobs:
           mkdir -p android_vr/gradle/wrapper
 
           cat <<'EOF' > android_vr/settings.gradle.kts
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
           rootProject.name = "VRClient"
           include(":app")
           EOF
